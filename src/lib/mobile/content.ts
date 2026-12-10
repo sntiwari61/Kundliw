@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma";
 import { getActiveSocialLinks, getSection } from "@/lib/siteConfig/service";
 import { isSafeImageSrc, normalizeBlocks, normalizeLinks } from "@/lib/content/media";
 import { kendraEmail } from "@/lib/content/contact";
+import { hiddenFor } from "@/lib/audience";
+import { isCorePageSlug } from "@/lib/content/pages";
 import { CREDENTIAL_LABEL, type CredentialKind } from "@/lib/content/credentials";
 
 /**
@@ -15,7 +17,7 @@ const image = (v: string | null | undefined) => (isSafeImageSrc(v) && !/placehol
 const text = (v: unknown) => (typeof v === "string" ? v : "");
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
-export const CONTENT_SECTIONS = ["about", "founder", "faq", "gallery", "blogs", "testimonials", "offers", "contact", "credentials"] as const;
+export const CONTENT_SECTIONS = ["about", "founder", "faq", "gallery", "blogs", "testimonials", "offers", "contact", "credentials", "pages"] as const;
 export type ContentSection = (typeof CONTENT_SECTIONS)[number];
 
 const isTemplate = (value?: string | null) => !value || /admin panel|एडमिन पैनल/i.test(value);
@@ -92,7 +94,7 @@ async function founder() {
 
 async function faq() {
   const items = await prisma.faqItem
-    .findMany({ where: { isActive: true }, orderBy: [{ category: "asc" }, { orderIndex: "asc" }, { createdAt: "desc" }] })
+    .findMany({ where: { isActive: true, id: { notIn: await hiddenFor("faq", "app") } }, orderBy: [{ category: "asc" }, { orderIndex: "asc" }, { createdAt: "desc" }] })
     .catch(() => []);
   return {
     items: items.map((i) => ({
@@ -107,7 +109,7 @@ async function faq() {
 }
 
 async function gallery() {
-  const items = await prisma.mediaGalleryItem.findMany({ where: { isActive: true }, orderBy: { orderIndex: "asc" } }).catch(() => []);
+  const items = await prisma.mediaGalleryItem.findMany({ where: { isActive: true, id: { notIn: await hiddenFor("gallery", "app") } }, orderBy: { orderIndex: "asc" } }).catch(() => []);
   return {
     items: items.map((i) => ({
       id: i.id,
@@ -124,7 +126,7 @@ async function gallery() {
 }
 
 async function blogs() {
-  const posts = await prisma.blogPost.findMany({ where: { isPublished: true }, orderBy: { createdAt: "desc" } }).catch(() => []);
+  const posts = await prisma.blogPost.findMany({ where: { isPublished: true, id: { notIn: await hiddenFor("blog", "app") } }, orderBy: { createdAt: "desc" } }).catch(() => []);
   return {
     posts: posts.map((p) => ({
       slug: p.slug,
@@ -141,7 +143,7 @@ async function blogs() {
 /** One full article */
 export async function getBlogPost(slug: string) {
   const p = await prisma.blogPost.findUnique({ where: { slug } }).catch(() => null);
-  if (!p || !p.isPublished) return null;
+  if (!p || !p.isPublished || (await hiddenFor("blog", "app")).includes(p.id)) return null;
   return {
     slug: p.slug,
     titleEn: p.titleEn,
@@ -159,7 +161,7 @@ export async function getBlogPost(slug: string) {
 
 async function testimonials() {
   const items = await prisma.testimonial
-    .findMany({ where: { isActive: true, isVerified: true }, orderBy: { orderIndex: "asc" } })
+    .findMany({ where: { isActive: true, isVerified: true, id: { notIn: await hiddenFor("testimonial", "app") } }, orderBy: { orderIndex: "asc" } })
     .catch(() => []);
   return {
     items: items.map((t) => ({
@@ -183,7 +185,7 @@ async function offers() {
   const now = new Date();
   const list = await prisma.offer
     .findMany({
-      where: { isActive: true, validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gte: now } }] },
+      where: { isActive: true, id: { notIn: await hiddenFor("offer", "app") }, validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gte: now } }] },
       orderBy: { createdAt: "desc" },
     })
     .catch(() => []);
@@ -268,7 +270,21 @@ async function credentials() {
   };
 }
 
-const LOADERS: Record<ContentSection, () => Promise<unknown>> = { about, founder, faq, gallery, blogs, testimonials, offers, contact, credentials };
+/** The custom pages the admin made (Admin > Pages): only the ones meant for the app. */
+async function pages() {
+  const rows = await prisma.staticPage.findMany({ where: { isActive: true, id: { notIn: await hiddenFor("page", "app") } }, orderBy: { slug: "asc" } }).catch(() => []);
+  return { items: rows.filter((r) => !isCorePageSlug(r.slug)).map((r) => ({ slug: r.slug, titleEn: r.titleEn, titleHi: r.titleHi })) };
+}
+
+/** One custom page with its words and blocks, or null when it is off, a built-in page, or for the website only. */
+export async function getCustomPage(slug: string) {
+  if (isCorePageSlug(slug)) return null;
+  const p = await prisma.staticPage.findUnique({ where: { slug } }).catch(() => null);
+  if (!p || !p.isActive || (await hiddenFor("page", "app")).includes(p.id)) return null;
+  return { slug: p.slug, titleEn: p.titleEn, titleHi: p.titleHi, contentEn: p.contentEn, contentHi: p.contentHi, blocks: shapeBlocks(p.blocks) };
+}
+
+const LOADERS: Record<ContentSection, () => Promise<unknown>> = { about, founder, faq, gallery, blogs, testimonials, offers, contact, credentials, pages };
 
 export function isContentSection(v: string): v is ContentSection {
   return (CONTENT_SECTIONS as readonly string[]).includes(v);
